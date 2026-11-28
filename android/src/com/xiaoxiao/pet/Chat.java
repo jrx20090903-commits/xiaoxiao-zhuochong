@@ -10,6 +10,21 @@ final class Chat {
  static void closePet(String id){Dialog d=petChats.get(id);if(d!=null)d.dismiss();}
  static final Set<String> busy=Collections.synchronizedSet(new HashSet<>());
  static javax.crypto.SecretKey key()throws Exception{KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);if(!ks.containsAlias("xiaoxiao-api")){KeyGenerator g=KeyGenerator.getInstance("AES","AndroidKeyStore");g.init(new KeyGenParameterSpec.Builder("xiaoxiao-api",KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());g.generateKey();}return (javax.crypto.SecretKey)ks.getKey("xiaoxiao-api",null);}
+ 
+  static boolean isLocalHttp(URL u){
+   String h=u.getHost();
+   return "http".equalsIgnoreCase(u.getProtocol())&&
+    ("localhost".equalsIgnoreCase(h)||
+     "127.0.0.1".equals(h)||
+     "::1".equals(h)||
+     "[::1]".equals(h));
+  }
+  static void validateBase(String s)throws Exception{
+   URL u=new URL(s);
+   if(!"https".equalsIgnoreCase(u.getProtocol())&&!isLocalHttp(u))
+    throw new IOException("远程接口必须使用 HTTPS；仅本机地址允许 HTTP");
+  }
+
  static void secret(String text)throws Exception{Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());Data.prefs().edit().putString("api.secret",Base64.encodeToString(c.getIV(),2)+":"+Base64.encodeToString(c.doFinal(text.getBytes(StandardCharsets.UTF_8)),2)).apply();}
  static String secret()throws Exception{String s=Data.prefs().getString("api.secret","");if(s.isEmpty())return "";String[] v=s.split(":");Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(v[0],2)));return new String(c.doFinal(Base64.decode(v[1],2)),StandardCharsets.UTF_8);}
  static EditText field(Context c,LinearLayout parent,String hint,String text,boolean password){EditText e=new EditText(c);e.setText(text);e.setHint(hint);e.setTextSize(15);e.setTextColor(Apple.INK);e.setHintTextColor(Apple.SECONDARY);e.setPadding(Apple.dp(c,14),Apple.dp(c,12),Apple.dp(c,14),Apple.dp(c,12));e.setBackground(Apple.shape(c,Apple.BACK,10));e.setSingleLine(true);if(password)e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);LinearLayout.LayoutParams item=new LinearLayout.LayoutParams(-1,-2);item.topMargin=Apple.dp(c,12);parent.addView(e,item);return e;}
@@ -31,24 +46,26 @@ final class Chat {
   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
    String u=url.getText().toString().trim();
    try{
-    if(!u.isEmpty()){if(!"https".equals(new URL(u).getProtocol()))throw new IOException("请填写 HTTPS 地址");selectedSecret(u,token);}
+if(!u.isEmpty()){validateBase(u);selectedSecret(u,token);}
     if(token.length()>0)secret(token.getText().toString().trim());
+else if(!u.isEmpty()&&isLocalHttp(new URL(u)))Data.prefs().edit().remove("api.secret").apply();
     Data.prefs().edit().putString("api.url",u).putString("api.model",model.getText().toString().trim()).putBoolean("api.header",auth.isChecked()||u.contains("api.xiaomimimo.com")).apply();
     Data.log("app","AI 设置已调整（不记录 Key）");dialog.dismiss();
    }catch(Exception e){status.setText(e.getMessage()==null?"设置保存失败，请检查填写内容。":e.getMessage());}
   });
  }
- static String selectedSecret(String base,EditText token)throws Exception{
+  static String selectedSecret(String base,EditText token)throws Exception{
+  URL target=new URL(base);
+  if(isLocalHttp(target)&&token.length()==0)return "";
   String previous=Data.prefs().getString("api.url","");
-  if(token.length()==0&&!previous.isEmpty()&&!new URL(previous).getAuthority().equalsIgnoreCase(new URL(base).getAuthority()))throw new IOException("更换接口服务商时请重新填写 Key");
+  if(token.length()==0&&!previous.isEmpty()&&!new URL(previous).getAuthority().equalsIgnoreCase(target.getAuthority()))throw new IOException("更换接口服务商时请重新填写 Key");
   return token.length()>0?token.getText().toString().trim():secret();
- }
+  }
  static void probe(EditText url,EditText model,EditText token,Switch auth,TextView status,Button test){
   final String base=url.getText().toString().trim(),selectedModel=model.getText().toString().trim(),apiSecret;final boolean header=auth.isChecked();
   try{
    if(base.isEmpty()||selectedModel.isEmpty())throw new IOException("请先填写 API 地址和模型名称。");
-   if(!"https".equals(new URL(base).getProtocol()))throw new IOException("请填写 HTTPS 地址。");
-   apiSecret=selectedSecret(base,token);if(apiSecret.isEmpty())throw new IOException("请先填写 API Key，再测试连接。");
+   validateBase(base);apiSecret=selectedSecret(base,token);if(apiSecret.isEmpty()&&!isLocalHttp(new URL(base)))throw new IOException("请先填写 API Key，再测试连接。");
   }catch(Exception e){status.setText(e.getMessage()==null?"请检查接口设置。":e.getMessage());return;}
   test.setEnabled(false);status.setText("正在等待模型回复…");long start=SystemClock.elapsedRealtime();
   executor.execute(()->{
@@ -69,12 +86,20 @@ final class Chat {
  TextView text=new TextView(c);text.setTextSize(15);text.setPadding(Apple.dp(c,10),Apple.dp(c,8),Apple.dp(c,10),Apple.dp(c,8));text.setTextColor(Apple.INK);text.setLineSpacing(0f,1f);ScrollView scroll=new SpringScrollView(c);scroll.addView(text);scroll.setBackground(Apple.shape(c,Apple.BACK,14));LinearLayout.LayoutParams transcript=new LinearLayout.LayoutParams(-1,0,1);transcript.topMargin=Apple.dp(c,8);transcript.bottomMargin=Apple.dp(c,8);if(!overlay)l.addView(scroll,transcript);JSONArray history=Data.history(role);if(!overlay)render(text,history);EditText input=new EditText(c);input.setTextColor(Apple.INK);input.setHint("想和她说些什么？");input.setMaxLines(2);input.setMinHeight(Apple.dp(c,48));input.setTextSize(15);input.setHintTextColor(Apple.SECONDARY);input.setPadding(Apple.dp(c,12),Apple.dp(c,12),Apple.dp(c,12),Apple.dp(c,12));input.setBackground(Apple.shape(c,Apple.BACK,12));LinearLayout composer=new LinearLayout(c);composer.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams inputCell=new LinearLayout.LayoutParams(0,-2,1);inputCell.rightMargin=Apple.dp(c,8);composer.addView(input,inputCell);Button send=new Button(c);send.setText("发送");Apple.button(send,true);composer.addView(send,new LinearLayout.LayoutParams(Apple.dp(c,68),Apple.dp(c,48)));if(overlay)composer.setPadding(0,Apple.dp(c,4),0,0);l.addView(composer);TextView status=Apple.label(c,"",overlay?14:12,false);status.setTextColor(Apple.SECONDARY);status.setMaxLines(2);status.setLineSpacing(0f,1f);status.setVisibility(View.GONE);status.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int count,int after){}public void onTextChanged(CharSequence s,int a,int before,int count){status.setVisibility(s.length()==0?View.GONE:View.VISIBLE);}public void afterTextChanged(android.text.Editable s){}});if(overlay){status.setPadding(Apple.dp(c,2),Apple.dp(c,2),Apple.dp(c,2),0);l.addView(status,l.indexOfChild(composer));}else l.addView(status);
  dialog.setContentView(l);PetService.Pet owner=PetService.instance==null?null:PetService.instance.pets.get(instance);if(overlay){petChats.put(instance,dialog);dialog.setOnDismissListener(d->{if(petChats.get(instance)==dialog)petChats.remove(instance);if(owner!=null)owner.clearBubble();android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)c.getSystemService(Context.INPUT_METHOD_SERVICE);if(ime!=null)ime.hideSoftInputFromWindow(input.getWindowToken(),0);});CompactPanel.showComposer(dialog,c,owner,"小小桌宠-角色对话/"+instance);if(owner!=null&&owner.visible)owner.reply("在下方输入消息，我会在这里回复。聊天记录可在客户端查看。");}else{ClientPage.show(dialog,"小小桌宠-客户端对话/"+role);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
 
- send.setOnClickListener(v->{String message=input.getText().toString().trim();if(message.isEmpty()||message.length()>8000)return;try{if(Data.prefs().getString("api.url","").isEmpty()||Data.prefs().getString("api.model","").isEmpty()||secret().isEmpty()){status.setText("请先在控制页右上角的设置中填写 AI 接口。");return;}}catch(Exception e){status.setText("API Key 读取失败，请重新保存。");return;}if(!busy.add(role))return;send.setEnabled(false);input.setText("");status.setText(overlay?"你："+message:"正在回复…");send.setText("回复中");if(overlay&&owner!=null)owner.thinking();if(PetService.instance!=null)PetService.instance.talking(instance);executor.execute(()->{try{JSONArray h=Data.history(role);JSONArray messages=new JSONArray();messages.put(new JSONObject().put("role","system").put("content",Data.chatPrompt(role)));for(int i=Math.max(0,h.length()-20);i<h.length();i++)messages.put(h.get(i));messages.put(new JSONObject().put("role","user").put("content",message));String answer=request(messages);h.put(new JSONObject().put("role","user").put("content",message));h.put(new JSONObject().put("role","assistant").put("content",answer));Data.history(role,h);Data.log(role,"对话完成");new Handler(Looper.getMainLooper()).post(()->{if(!overlay)render(text,h);status.setText(overlay?"你："+message:"");if(PetService.instance!=null&&(!overlay||isPetChatOpen(instance)))PetService.instance.reply(instance,answer);if(!overlay)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));});}catch(Exception e){Data.log(role,"对话失败："+e.getClass().getSimpleName());new Handler(Looper.getMainLooper()).post(()->{if(overlay&&owner!=null)owner.clearBubble();status.setText(e.getMessage()==null?"请求失败，请检查网络和接口设置。":e.getMessage());input.setText(message);});}finally{busy.remove(role);new Handler(Looper.getMainLooper()).post(()->{send.setEnabled(true);send.setText("发送");});}});});
+ send.setOnClickListener(v->{String message=input.getText().toString().trim();if(message.isEmpty()||message.length()>8000)return;try{String savedUrl=Data.prefs().getString("api.url","");
+if(savedUrl.isEmpty()||Data.prefs().getString("api.model","").isEmpty()||(secret().isEmpty()&&!isLocalHttp(new URL(savedUrl)))){status.setText("请先在控制页右上角的设置中填写 AI 接口。");return;}}catch(Exception e){status.setText("API Key 读取失败，请重新保存。");return;}if(!busy.add(role))return;send.setEnabled(false);input.setText("");status.setText(overlay?"你："+message:"正在回复…");send.setText("回复中");if(overlay&&owner!=null)owner.thinking();if(PetService.instance!=null)PetService.instance.talking(instance);executor.execute(()->{try{JSONArray h=Data.history(role);JSONArray messages=new JSONArray();messages.put(new JSONObject().put("role","system").put("content",Data.chatPrompt(role)));for(int i=Math.max(0,h.length()-20);i<h.length();i++)messages.put(h.get(i));messages.put(new JSONObject().put("role","user").put("content",message));String answer=request(messages);h.put(new JSONObject().put("role","user").put("content",message));h.put(new JSONObject().put("role","assistant").put("content",answer));Data.history(role,h);Data.log(role,"对话完成");new Handler(Looper.getMainLooper()).post(()->{if(!overlay)render(text,h);status.setText(overlay?"你："+message:"");if(PetService.instance!=null&&(!overlay||isPetChatOpen(instance)))PetService.instance.reply(instance,answer);if(!overlay)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));});}catch(Exception e){Data.log(role,"对话失败："+e.getClass().getSimpleName());new Handler(Looper.getMainLooper()).post(()->{if(overlay&&owner!=null)owner.clearBubble();status.setText(e.getMessage()==null?"请求失败，请检查网络和接口设置。":e.getMessage());input.setText(message);});}finally{busy.remove(role);new Handler(Looper.getMainLooper()).post(()->{send.setEnabled(true);send.setText("发送");});}});});
  }
  static String displayText(String value){return value.replace("\r\n","\n").replace('\r','\n').replaceAll("\n(?:[\\t ]*\n)+","\n").trim();}
  static void render(TextView v,JSONArray h){android.text.SpannableStringBuilder s=new android.text.SpannableStringBuilder();for(int i=0;i<h.length();i++){JSONObject m=h.optJSONObject(i);if(m==null)continue;if(s.length()>0)s.append("\n");boolean user="user".equals(m.optString("role"));String message=(user?"你：":"她：")+displayText(m.optString("content"));if(user)s.append(message);else s.append("→ ").append(message);}v.setText(s.length()==0?"可以连续聊天，右上角 × 结束对话。":s);}
 
 
- static String request(JSONArray messages)throws Exception{return request(messages,Data.prefs().getString("api.url",""),Data.prefs().getString("api.model",""),secret(),Data.prefs().getBoolean("api.header",false),600,60000);}
- static String request(JSONArray messages,String configuredBase,String selectedModel,String apiSecret,boolean apiKeyHeader,int tokenLimit,int timeout)throws Exception{String base=configuredBase.replaceAll("/+$","");URL url=new URL(base.endsWith("/chat/completions")?base:base+"/chat/completions");if(!"https".equals(url.getProtocol()))throw new IOException("接口必须使用 HTTPS");HttpURLConnection con=(HttpURLConnection)url.openConnection();try{con.setInstanceFollowRedirects(false);con.setConnectTimeout(15000);con.setReadTimeout(timeout);con.setRequestMethod("POST");con.setDoOutput(true);con.setRequestProperty("Content-Type","application/json");if(apiKeyHeader||"api.xiaomimimo.com".equals(url.getHost()))con.setRequestProperty("api-key",apiSecret);else con.setRequestProperty("Authorization","Bearer "+apiSecret);JSONObject payload=new JSONObject().put("model",selectedModel).put("messages",messages).put("stream",false).put("max_tokens",tokenLimit);if("api.xiaomimimo.com".equals(url.getHost()))payload.put("thinking",new JSONObject().put("type","disabled"));byte[] body=payload.toString().getBytes(StandardCharsets.UTF_8);try(OutputStream out=con.getOutputStream()){out.write(body);}int code=con.getResponseCode();if(code<200||code>=300)throw new IOException("接口返回 HTTP "+code+"，请检查地址、模型、Key 或额度。");String data=Data.read(con.getInputStream());String answer=new JSONObject(data).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content","");if(answer.trim().isEmpty())throw new IOException("接口没有返回文本回复");return answer;}finally{con.disconnect();}}
+static String request(JSONArray messages)throws Exception{
+ String base=Data.prefs().getString("api.url","");
+ String apiSecret=isLocalHttp(new URL(base))?"":secret();
+ return request(messages,base,Data.prefs().getString("api.model",""),apiSecret,Data.prefs().getBoolean("api.header",false),600,60000);
+}
+ static String request(JSONArray messages,String configuredBase,String selectedModel,String apiSecret,boolean apiKeyHeader,int tokenLimit,int timeout)throws Exception{String base=configuredBase.replaceAll("/+$","");URL url=new URL(base.endsWith("/chat/completions")?base:base+"/chat/completions");validateBase(base);HttpURLConnection con=(HttpURLConnection)url.openConnection();try{con.setInstanceFollowRedirects(false);con.setConnectTimeout(15000);con.setReadTimeout(timeout);con.setRequestMethod("POST");con.setDoOutput(true);con.setRequestProperty("Content-Type","application/json");if(apiSecret!=null&&!apiSecret.isEmpty()){
+ if(apiKeyHeader||"api.xiaomimimo.com".equals(url.getHost()))con.setRequestProperty("api-key",apiSecret);
+ else con.setRequestProperty("Authorization","Bearer "+apiSecret);
+ }JSONObject payload=new JSONObject().put("model",selectedModel).put("messages",messages).put("stream",false).put("max_tokens",tokenLimit);if("api.xiaomimimo.com".equals(url.getHost()))payload.put("thinking",new JSONObject().put("type","disabled"));byte[] body=payload.toString().getBytes(StandardCharsets.UTF_8);try(OutputStream out=con.getOutputStream()){out.write(body);}int code=con.getResponseCode();if(code<200||code>=300)throw new IOException("接口返回 HTTP "+code+"，请检查地址、模型、Key 或额度。");String data=Data.read(con.getInputStream());String answer=new JSONObject(data).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content","");if(answer.trim().isEmpty())throw new IOException("接口没有返回文本回复");return answer;}finally{con.disconnect();}}
 }
